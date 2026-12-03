@@ -24,6 +24,7 @@ import { GoogleProvider, unlessGoogle, usage, cap, paidBudget, GOOGLE_KEY, PAID_
 import { gridTurn, ALIGN_KEY } from './grid.js';
 import { tx, localize, lang, locale, LANGS, LANG_KEY } from './i18n.js';
 import { WorldMap } from './worldmap.js';
+import { LiveBusFeed, BusManager, TGM_CENTER } from './buses.js';
 
 const REACH_WALK = 9;
 const REACH_LOCKED = 80; // standing in a photo, you build at a distance
@@ -158,7 +159,11 @@ function openWorldMap() {
   if (locked()) document.exitPointerLock();
 }
 
+const busFeed = new LiveBusFeed();
+busFeed.start();
+
 const worldMap = new WorldMap({
+  busFeed,
   getPlayerCoords: () => {
     if (spawned && player) {
       const [lon, lat] = proj.blockToLonLat(player.x, player.z);
@@ -172,13 +177,13 @@ const worldMap = new WorldMap({
     const [bx, bz] = proj.lonLatToBlock(target.lon, target.lat);
     const distFromOrigin = Math.hypot(bx, bz);
     if (spawned && !dead && distFromOrigin < 1500) {
-      const n = panos.nearest(bx, bz, 300);
+      const n = panos.nearest(bx, bz, target.isBus ? 45 : 300);
       if (n) {
         travel(n);
       } else {
         roam = true;
         panos.unlock();
-        player.placeAt(bx, bz);
+        player.placeAt(bx + (target.isBus ? 6 : 0), bz);
         const curTop = world.topY(Math.floor(bx), Math.floor(bz));
         const top = curTop > 40 ? curTop : world.topY(0, 0);
         if (top > 40) player.y = top + 3;
@@ -191,7 +196,7 @@ const worldMap = new WorldMap({
       return;
     }
     const known = LOCATIONS.find((l) => samePlace(l, target)) || myPlaces.find((l) => samePlace(l, target));
-    if (!known) {
+    if (!known && !target.isBus) {
       myPlaces.push({ name: target.name, lat: target.lat, lon: target.lon });
       savePlaces();
     }
@@ -320,8 +325,18 @@ const mobs = new Mobs(scene, world, {
 });
 
 const cars = new CarManager(scene, world, fx);
+const buses = new BusManager(scene, world, proj, busFeed, loc);
 const missiles = new MissileManager(scene, world, fx, cars);
-const panos = new PanoManager({ renderer, scene, world, materials, proj, providers, hidden: [sky.mesh, outline, fx.group, mobs.group, cars.group, missiles.group] });
+const panos = new PanoManager({ renderer, scene, world, materials, proj, providers, hidden: [sky.mesh, outline, fx.group, mobs.group, cars.group, buses.group, missiles.group] });
+
+busFeed.onUpdate((list) => {
+  const badge = $('hud-bus-badge');
+  const countEl = $('hud-bus-count');
+  if (badge && countEl) {
+    countEl.textContent = String(list.length);
+    badge.classList.toggle('hidden', list.length === 0);
+  }
+});
 panos.onChange = (node) => {
   if (visited.has(node.id)) return;
   visited.add(node.id);
@@ -543,6 +558,12 @@ function buildMenu() {
   $('open-world-map-menu')?.addEventListener('click', () => openWorldMap());
   $('open-world-map-places')?.addEventListener('click', () => openWorldMap());
   $('hud-world-map-btn')?.addEventListener('click', () => openWorldMap());
+  $('hud-bus-badge')?.addEventListener('click', () => {
+    openWorldMap();
+    setTimeout(() => {
+      if (worldMap.map) worldMap.map.flyTo([TGM_CENTER.lat, TGM_CENTER.lon], 13, { duration: 0.9 });
+    }, 80);
+  });
   $('minimap')?.addEventListener('click', () => {
     ui.toggleMap();
   });
@@ -2058,6 +2079,7 @@ function frame(now) {
 
   const active = spawned && playing && !dead && !ui.inventoryOpen;
   fx.update(dt);
+  buses.update(dt, camera);
   mobs.update(dt, player, camera.position, active);
   hand.pull = drawing >= 0 && ui.held === I.BOW ? Math.min(1, (clock - drawing) / 0.9) : 0;
 
@@ -2095,7 +2117,7 @@ function frame(now) {
   if (slow > 0.2 && spawned) {
     slow = 0;
     hud();
-    ui.drawMap(world, player, panos);
+    ui.drawMap(world, player, panos, buses.getMinimapBuses());
     if (active) describeTarget();
   }
 }
@@ -2111,7 +2133,7 @@ requestAnimationFrame(loop);
 
 // Debug handle for the console; step(n) advances n frames of 50 ms by hand.
 window.game = {
-  world, player, cars, sky, ui, camera, renderer, scene, proj, materials, panos, fx, mobs, hand, stats, keys, aim, act, hop, travel,
+  world, player, cars, buses, busFeed, sky, ui, camera, renderer, scene, proj, materials, panos, fx, mobs, hand, stats, keys, aim, act, hop, travel,
   step: (n = 1) => {
     for (let i = 0; i < n; i++) frame(last + 50);
   },

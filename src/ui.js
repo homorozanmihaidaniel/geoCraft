@@ -542,7 +542,7 @@ export class UI {
     $('map-wrap').classList.toggle('big', this.bigMap);
   }
 
-  drawMap(world, player, panos) {
+  drawMap(world, player, panos, buses = []) {
     const canvas = $('minimap');
     const size = this.bigMap ? 512 : 160;
     if (canvas.width !== size) canvas.width = canvas.height = size;
@@ -647,6 +647,38 @@ export class UI {
       }
       ctx.restore();
     }
+
+    // Render live Târgu Mureș buses on the minimap
+    if (buses && buses.length) {
+      ctx.save();
+      for (const b of buses) {
+        const sx = (b.x - player.x) * scale + half;
+        const sz = (b.z - player.z) * scale + half;
+        if (sx < -14 || sz < -14 || sx > size + 14 || sz > size + 14) continue;
+
+        ctx.save();
+        ctx.translate(sx, sz);
+        ctx.rotate(-b.yaw);
+        const w = this.bigMap ? 7 : 5;
+        const h = this.bigMap ? 12 : 9;
+        ctx.fillStyle = b.color || '#059669';
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.2;
+        ctx.fillRect(-w / 2, -h / 2, w, h);
+        ctx.strokeRect(-w / 2, -h / 2, w, h);
+        ctx.restore();
+
+        ctx.font = `bold ${this.bigMap ? 9 : 8}px sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'bottom';
+        ctx.fillStyle = '#0f172a';
+        ctx.fillText(b.route, sx + 1, sz - (this.bigMap ? 8 : 6));
+        ctx.fillStyle = '#fef08a';
+        ctx.fillText(b.route, sx, sz - (this.bigMap ? 9 : 7));
+      }
+      ctx.restore();
+    }
+
     ctx.save();
     ctx.translate(half, half);
     ctx.rotate(-player.yaw);

@@ -1,5 +1,6 @@
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
+import { interpolatedLatLon } from './buses.js';
 
 // Fix Leaflet's default icon path in bundlers so it never makes 404 requests
 delete L.Icon.Default.prototype._getIconUrl;
@@ -31,6 +32,7 @@ export class WorldMap {
     this.onTeleport = options.onTeleport || (() => {});
     this.onSavePlace = options.onSavePlace || (() => {});
     this.onClose = options.onClose || (() => {});
+    this.busFeed = options.busFeed || null;
 
     this.modal = document.getElementById('world-map-modal');
     this.mapEl = document.getElementById('wm-map');
@@ -57,9 +59,18 @@ export class WorldMap {
     this.poiSet = new Set();
     this.poiMarkers = [];
     this.showPois = true;
+    this.busMarkers = new Map();
+    this.showBuses = true;
+    this._busAnimRaf = null;
     this.selected = null; // { lat, lon, name }
     this.isOpen = false;
     this.reverseGeocodeTimeout = null;
+
+    if (this.busFeed) {
+      this.busFeed.onUpdate(() => {
+        if (this.isOpen && this.map) this.updateBusMarkers();
+      });
+    }
 
     this.initDOM();
   }
@@ -152,6 +163,16 @@ export class WorldMap {
         this.showPois = !this.showPois;
         poiToggle.classList.toggle('active', this.showPois);
         this.updatePoiMarkers();
+      });
+    }
+
+    // Toggle Live Bus visibility button
+    const busToggle = document.getElementById('wm-toggle-buses');
+    if (busToggle) {
+      busToggle.addEventListener('click', () => {
+        this.showBuses = !this.showBuses;
+        busToggle.classList.toggle('active', this.showBuses);
+        this.updateBusMarkers();
       });
     }
 
@@ -266,9 +287,15 @@ export class WorldMap {
       if (this.teleportBtn) this.teleportBtn.click();
     });
 
-    // Update POI markers when zoom or view changes (clustering depends on zoom level)
-    this.map.on('zoomend', () => this.schedulePoiUpdate());
-    this.map.on('moveend', () => this.schedulePoiUpdate());
+    // Update POI & bus markers when zoom or view changes
+    this.map.on('zoomend', () => {
+      this.schedulePoiUpdate();
+      this.updateBusMarkers();
+    });
+    this.map.on('moveend', () => {
+      this.schedulePoiUpdate();
+      this.updateBusMarkers();
+    });
   }
 
   switchLayer(key) {
@@ -295,6 +322,8 @@ export class WorldMap {
         this.updatePlayerMarker();
         this.updatePresetMarkers();
         this.updatePoiMarkers();
+        this.updateBusMarkers();
+        this.startBusAnim();
 
         const p = this.getPlayerCoords();
         if (p && Number.isFinite(p.lat) && Number.isFinite(p.lon) && (p.lat !== 0 || p.lon !== 0)) {
@@ -310,6 +339,7 @@ export class WorldMap {
   close(isTeleporting = false) {
     if (!this.modal) return;
     this.isOpen = false;
+    this.stopBusAnim();
     if (this.mapKeys) this.mapKeys.clear();
     this.modal.classList.add('hidden');
     if (!isTeleporting && this.onClose) this.onClose();
@@ -493,12 +523,119 @@ export class WorldMap {
     }
   }
 
+  startBusAnim() {
+    if (this._busAnimRaf) return;
+    const step = () => {
+      if (!this.isOpen || !this.map || !this.showBuses || !this.busFeed) {
+        this._busAnimRaf = null;
+        return;
+      }
+      const now = performance.now();
+      for (const entry of this.busMarkers.values()) {
+        entry.marker.setLatLng(interpolatedLatLon(entry.bus, now));
+      }
+      this._busAnimRaf = requestAnimationFrame(step);
+    };
+    this._busAnimRaf = requestAnimationFrame(step);
+  }
+
+  stopBusAnim() {
+    if (this._busAnimRaf) {
+      cancelAnimationFrame(this._busAnimRaf);
+      this._busAnimRaf = null;
+    }
+  }
+
+  updateBusMarkers() {
+    if (!this.map) return;
+
+    if (!this.showBuses || !this.busFeed) {
+      this.stopBusAnim();
+      for (const entry of this.busMarkers.values()) {
+        this.map.removeLayer(entry.marker);
+      }
+      this.busMarkers.clear();
+      return;
+    }
+
+    const zoom = this.map.getZoom();
+    const showIds = zoom >= 14;
+    const activeIds = new Set();
+    const now = performance.now();
+
+    for (const bus of this.busFeed.buses.values()) {
+      activeIds.add(bus.id);
+      const idBadge = showIds ? `<div class="wm-bus-id">${bus.id}</div>` : '';
+      const dirText = bus.direction !== null ? ` · ${Math.round(bus.direction)}°` : '';
+      const speedText = bus.speed !== null ? ` · ${Math.round(bus.speed)} km/h` : '';
+      const title = `Autobuz Linia ${bus.route} (${bus.id}${speedText}${dirText})`;
+      const html = `
+        <div class="wm-pin-bus" style="--bus-color: ${bus.color};" title="${title}">
+          <span class="wm-bus-dot"></span>
+          <span>🚌 ${bus.route}</span>
+          ${idBadge}
+        </div>
+      `;
+
+      const [curLat, curLon] = interpolatedLatLon(bus, now);
+      let entry = this.busMarkers.get(bus.id);
+      if (entry) {
+        entry.bus = bus;
+        entry.marker.setLatLng([curLat, curLon]);
+        if (entry.lastHtml !== html) {
+          entry.lastHtml = html;
+          entry.marker.setIcon(L.divIcon({
+            className: 'wm-bus-marker-wrap',
+            html,
+            iconSize: [0, 0],
+            iconAnchor: [0, 0],
+          }));
+        }
+      } else {
+        const icon = L.divIcon({
+          className: 'wm-bus-marker-wrap',
+          html,
+          iconSize: [0, 0],
+          iconAnchor: [0, 0],
+        });
+        const marker = L.marker([curLat, curLon], { icon, zIndexOffset: 750 }).addTo(this.map);
+        entry = { marker, bus, lastHtml: html };
+        marker.on('click', (e) => {
+          L.DomEvent.stopPropagation(e);
+          const b = entry.bus;
+          const [lat, lon] = interpolatedLatLon(b);
+          this.selectLocation({ lat, lon, name: `🚌 Autobuz Linia ${b.route} (${b.id})`, isBus: true }, false);
+        });
+        marker.on('dblclick', (e) => {
+          L.DomEvent.stopPropagation(e);
+          const b = entry.bus;
+          const [lat, lon] = interpolatedLatLon(b);
+          this.selectLocation({ lat, lon, name: `🚌 Autobuz Linia ${b.route} (${b.id})`, isBus: true }, false);
+          if (this.teleportBtn) this.teleportBtn.click();
+        });
+        this.busMarkers.set(bus.id, entry);
+      }
+    }
+
+    for (const [id, entry] of this.busMarkers) {
+      if (!activeIds.has(id)) {
+        this.map.removeLayer(entry.marker);
+        this.busMarkers.delete(id);
+      }
+    }
+
+    if (this.isOpen && this.busMarkers.size > 0) {
+      this.startBusAnim();
+    }
+  }
+
   selectLocation(place, fly = false) {
     if (!place || !Number.isFinite(place.lat) || !Number.isFinite(place.lon)) return;
     this.selected = {
       lat: +(+place.lat).toFixed(5),
       lon: +(+place.lon).toFixed(5),
       name: place.name || `Locație (${place.lat.toFixed(4)}, ${place.lon.toFixed(4)})`,
+      isBus: !!place.isBus,
     };
 
     if (fly && this.map) {

@@ -29,6 +29,7 @@
         <canvas id="minimap" title="Click: mărește/micșorează minimap"></canvas>
         <span id="north">N</span>
         <button id="hud-world-map-btn" type="button" title="Harta Mondială (M)">🌍 Hartă Mondială</button>
+        <button id="hud-bus-badge" type="button" class="hidden" title="Autobuze Live Târgu Mureș (Click pentru hartă)">🚌 <span id="hud-bus-count">0</span> autobuze live</button>
       </div>
       <div id="crosshair"></div>
       <div id="target"></div>
@@ -150,6 +151,7 @@
             <button type="button" class="wm-layer-btn" data-layer="satellite">🛰️ Satelit</button>
             <button type="button" class="wm-layer-btn" data-layer="dark">🌙 Dark</button>
             <button type="button" class="wm-layer-btn active" id="wm-toggle-pois" title="Afișează/Ascunde POI (farmacii, restaurante, magazine)">📍 POI</button>
+            <button type="button" class="wm-layer-btn active" id="wm-toggle-buses" title="Afișează/Ascunde autobuzele live din Târgu Mureș">🚌 Autobuze</button>
           </div>
           <div id="wm-hint-overlay">💡 Click oriunde pe hartă pentru a alege destinația (sau dublu-click pentru teleportare rapidă)</div>
         </div>
